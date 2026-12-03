@@ -80,6 +80,8 @@ type fakeProvider struct {
 	groups           []string
 	groupsInUserInfo bool
 	tokenSub         string
+	tokenEmail       string
+	omitUserEmail    bool
 	gotForm          url.Values
 }
 
@@ -100,10 +102,17 @@ func newFakeProvider(t *testing.T) *fakeProvider {
 			if sub == "" {
 				sub = "user-1"
 			}
-			payload, _ := json.Marshal(map[string]any{"sub": sub, "groups": f.groups})
+			claims := map[string]any{"sub": sub, "groups": f.groups}
+			if f.tokenEmail != "" {
+				claims["email"] = f.tokenEmail
+			}
+			payload, _ := json.Marshal(claims)
 			_ = json.NewEncoder(w).Encode(map[string]string{"access_token": "h." + base64.RawURLEncoding.EncodeToString(payload) + ".s"})
 		case strings.HasSuffix(r.URL.Path, "/userinfo"):
-			out := map[string]any{"sub": "user-1", "email": "Ana@Example.com"}
+			out := map[string]any{"sub": "user-1"}
+			if !f.omitUserEmail {
+				out["email"] = "Ana@Example.com"
+			}
 			if f.groupsInUserInfo {
 				out["groups"] = f.groups
 			}
@@ -171,6 +180,11 @@ func TestExchangeGroupGate(t *testing.T) {
 	f.groups, f.tokenSub = []string{"pageforge"}, "someone-else"
 	if _, err := f.client("pageforge").Exchange(ctx, "code", "v"); err == nil {
 		t.Error("an access token for a different subject must be refused")
+	}
+
+	f.tokenSub, f.omitUserEmail, f.tokenEmail = "", true, "Ana@Example.com"
+	if got, err := f.client("pageforge").Exchange(ctx, "code", "v"); err != nil || got.Email != "ana@example.com" {
+		t.Errorf("fallback email from access token must be lowercased, got %+v, err=%v", got, err)
 	}
 }
 

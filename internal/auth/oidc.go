@@ -301,7 +301,8 @@ func (c *Client) Exchange(ctx context.Context, code, verifier string) (*Identity
 		}
 		id.Groups = stringList(claims["groups"])
 		if id.Email == "" {
-			id.Email, _ = claims["email"].(string)
+			email, _ := claims["email"].(string)
+			id.Email = strings.ToLower(email)
 		}
 	}
 	if c.cfg.RequiredGroup != "" && !slices.Contains(id.Groups, c.cfg.RequiredGroup) {

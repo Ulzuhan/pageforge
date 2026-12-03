@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { inspect, CoreError, type Inspection } from './core';
 import { openForPreview, renderThumbnail } from './pdf';
-import { FilePicker, PasswordPrompt } from './ui';
+import { FilePicker, PasswordPrompt, SizeNotice, TOO_LARGE, size } from './ui';
 
 type State =
   | { phase: 'idle' }
@@ -21,30 +21,52 @@ export function Inspector({ intro }: { intro: string }) {
   const [state, setState] = useState<State>({ phase: 'idle' });
   const file = useRef<File | null>(null);
   const thumbs = useRef<string[]>([]);
+  const turn = useRef(0);
 
-  useEffect(() => () => thumbs.current.forEach((u) => URL.revokeObjectURL(u)), []);
+  useEffect(() => () => {
+    turn.current++;
+    thumbs.current.forEach((u) => URL.revokeObjectURL(u));
+  }, []);
 
   async function run(f: File, password?: string) {
+    const mine = ++turn.current;
     thumbs.current.forEach((u) => URL.revokeObjectURL(u));
     thumbs.current = [];
+    if (f.size >= TOO_LARGE) {
+      setState({ phase: 'failed', name: f.name, message: `${f.name} is too large to work on in a browser tab.` });
+      return;
+    }
     setState({ phase: 'working', name: f.name });
     let info: Inspection;
     try {
       info = await inspect(f, password, true);
     } catch (e) {
+      if (mine !== turn.current) return;
       const code = e instanceof CoreError ? e.code : 'failed';
       if (code === 'password' || code === 'wrong-password') setState({ phase: 'password', name: f.name, wrong: code === 'wrong-password' });
       else setState({ phase: 'failed', name: f.name, message: 'This file could not be read as a PDF.' });
       return;
     }
+    if (mine !== turn.current) return;
+    const made: string[] = [];
     try {
       const { doc, close } = await openForPreview(await f.arrayBuffer(), password);
-      for (let i = 1; i <= Math.min(THUMBS, doc.numPages); i++) thumbs.current.push(await renderThumbnail(doc, i));
-      await close();
+      try {
+        for (let i = 1; i <= Math.min(THUMBS, doc.numPages); i++) {
+          if (mine !== turn.current) { made.forEach((u) => URL.revokeObjectURL(u)); return; }
+          const u = await renderThumbnail(doc, i);
+          if (mine !== turn.current) { URL.revokeObjectURL(u); made.forEach((x) => URL.revokeObjectURL(x)); return; }
+          made.push(u);
+        }
+      } finally {
+        await close();
+      }
     } catch {
       // the inspection stands on its own; a preview that fails is not fatal
     }
-    setState({ phase: 'done', name: f.name, size: f.size, info, thumbs: [...thumbs.current] });
+    if (mine !== turn.current) { made.forEach((u) => URL.revokeObjectURL(u)); return; }
+    thumbs.current = made;
+    setState({ phase: 'done', name: f.name, size: f.size, info, thumbs: [...made] });
   }
 
   return (
@@ -60,8 +82,9 @@ export function Inspector({ intro }: { intro: string }) {
 
       {state.phase === 'done' && (
         <div className="report" data-testid="result">
+          <SizeNotice bytes={state.size} />
           <dl>
-            <dt>File</dt><dd>{state.name} · {(state.size / 1024).toFixed(0)} kB</dd>
+            <dt>File</dt><dd>{state.name} · {size(state.size)}</dd>
             <dt>Pages</dt><dd data-testid="pages">{state.info.pages}</dd>
             <dt>Producer</dt><dd>{state.info.producer || 'not stated'}</dd>
             <dt>Encryption</dt><dd data-testid="encryption">{

@@ -22,7 +22,28 @@ describe('fonts', () => {
     expect(glyphNameToUnicode('a.sc')).toBe('a');
     expect(glyphNameToUnicode('f_f_i')).toBe('ffi');
     expect(glyphNameToUnicode('parenleftBigg')).toBe('(');
+    expect(glyphNameToUnicode('Lslash')).toBe('Ł');
+    expect(glyphNameToUnicode('lslash')).toBe('ł');
+    expect(glyphNameToUnicode('caron')).toBe('ˇ');
+    expect(glyphNameToUnicode('breve')).toBe('˘');
+    expect(glyphNameToUnicode('ring')).toBe('˚');
+    expect(glyphNameToUnicode('hungarumlaut')).toBe('˝');
+    expect(glyphNameToUnicode('ogonek')).toBe('˛');
     expect(glyphNameToUnicode('nosuchglyph')).toBeUndefined();
+  });
+
+  it('decodes StandardEncoding separately from WinAnsiEncoding', async () => {
+    const doc = await PDFDocument.create({ updateMetadata: false });
+    const ctx = doc.context;
+    const page = doc.addPage([200, 100]);
+    const font = ctx.register(ctx.obj({
+      Type: 'Font', Subtype: 'Type1', BaseFont: 'Helvetica', Encoding: 'StandardEncoding',
+    }));
+    page.node.Resources()!.set(PDFName.of('Font'), ctx.obj({ FStd: font }));
+    page.node.set(PDFName.of('Contents'), ctx.register(ctx.flateStream('BT /FStd 12 Tf 10 50 Td <2760AED0E8FB80> Tj ET')));
+    const loaded = await PDFDocument.load(await doc.save({ useObjectStreams: false }), { updateMetadata: false });
+    const rec = interpretPage(loaded, loaded.getPage(0).node);
+    expect(rec.glyphs.map((g) => g.uni)).toEqual(['’', '‘', 'ﬁ', '—', 'Ł', 'ß', undefined]);
   });
 
   it('parses bfchar and both bfrange forms', () => {
@@ -157,5 +178,47 @@ describe('sanitized copy', () => {
     const { doc } = await sanitizedCopy(src);
     expect(residue(doc)).toEqual([]);
     expect(doc.getPageCount()).toBe(2);
+  });
+
+  it('prunes unused ExtGStates, scrubs SMask Form XObjects, and flags Dests/OCProperties', async () => {
+    const doc = await PDFDocument.create({ updateMetadata: false });
+    const ctx = doc.context;
+    const page = doc.addPage([300, 200]);
+    const hiddenNested = ctx.register(ctx.flateStream('BT (HIDDEN-IN-SMASK) Tj ET', { Type: 'XObject', Subtype: 'Form', BBox: [0, 0, 10, 10] }));
+    const shownNested = ctx.register(ctx.flateStream('q 0 0 10 10 re f Q', { Type: 'XObject', Subtype: 'Form', BBox: [0, 0, 10, 10] }));
+    const smaskForm = ctx.register(ctx.flateStream('q /Shown Do Q', {
+      Type: 'XObject', Subtype: 'Form', BBox: [0, 0, 100, 100],
+      Resources: { XObject: { Shown: shownNested, Hidden: hiddenNested } },
+      PieceInfo: { Illustrator: { Private: PDFString.of('smask-piece') } },
+      'PTEX.FileName': PDFString.of('/tmp/smask-secret.pdf'),
+    }));
+    const gsUsed = ctx.register(ctx.obj({ Type: 'ExtGState', SMask: { Type: 'Mask', S: 'Alpha', G: smaskForm } }));
+    const unrefForm = ctx.register(ctx.flateStream('BT (UNREFERENCED-GS-SECRET) Tj ET', { Type: 'XObject', Subtype: 'Form', BBox: [0, 0, 10, 10] }));
+    const gsUnused = ctx.register(ctx.obj({ Type: 'ExtGState', SMask: { Type: 'Mask', S: 'Alpha', G: unrefForm } }));
+    page.node.Resources()!.set(PDFName.of('ExtGState'), ctx.obj({ GSUsed: gsUsed, GSUnused: gsUnused }));
+    page.node.set(PDFName.of('Contents'), ctx.register(ctx.flateStream('q /GSUsed gs 0 0 50 50 re f Q')));
+    doc.catalog.set(PDFName.of('Dests'), ctx.obj({ Sec: [page.ref, 'Fit'] }));
+    doc.catalog.set(PDFName.of('OCProperties'), ctx.obj({ OCGs: [] }));
+
+    const src = await PDFDocument.load(await doc.save({ useObjectStreams: false }), { updateMetadata: false });
+    const resBefore = residue(src);
+    expect(resBefore).toEqual(expect.arrayContaining(['catalog /Dests', 'catalog /OCProperties', 'object /PieceInfo', 'object /PTEX.FileName']));
+
+    const { doc: out, report } = await sanitizedCopy(src);
+    expect(report.extGStatesRemoved).toBe(1);
+    expect(report.xobjectsRemoved).toBe(1);
+    expect(report.keysRemoved).toBeGreaterThanOrEqual(2);
+    expect(residue(out)).toEqual([]);
+
+    const outRes = out.getPage(0).node.Resources()!;
+    const outGs = outRes.lookup(PDFName.of('ExtGState'));
+    expect(outGs?.toString()).toContain('/GSUsed');
+    expect(outGs?.toString()).not.toContain('/GSUnused');
+
+    const raw = new TextDecoder('latin1').decode(await out.save({ useObjectStreams: false }));
+    expect(raw).not.toContain('HIDDEN-IN-SMASK');
+    expect(raw).not.toContain('UNREFERENCED-GS-SECRET');
+    expect(raw).not.toContain('smask-piece');
+    expect(raw).not.toContain('smask-secret');
   });
 });

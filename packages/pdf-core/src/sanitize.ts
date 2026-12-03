@@ -21,20 +21,20 @@ export const PAGE_KEYS = ['Annots', 'AA', 'Metadata', 'PieceInfo', 'StructParent
 export const XOBJECT_KEYS = ['PieceInfo', 'Metadata', 'LastModified', 'PTEX.InfoDict', 'PTEX.FileName', 'PTEX.PageNumber', 'OPI',
   'StructParent', 'StructParents', 'Thumb'];
 
-export interface ScrubReport { xobjectsRemoved: number; patternsRemoved: number; keysRemoved: number }
+export interface ScrubReport { xobjectsRemoved: number; patternsRemoved: number; extGStatesRemoved: number; keysRemoved: number }
 
-type Used = { XObject: Set<string>; Pattern: Set<string> };
+type Used = { XObject: Set<string>; Pattern: Set<string>; ExtGState: Set<string> };
 
-/** Removes unused XObjects/Patterns and private metadata from what the pages reference. Mutates doc. */
+/** Removes unused XObjects/Patterns/ExtGStates and private metadata from what the pages reference. Mutates doc. */
 export function scrubResources(doc: PDFDocument): ScrubReport {
   const ctx: PDFContext = doc.context;
-  const report: ScrubReport = { xobjectsRemoved: 0, patternsRemoved: 0, keysRemoved: 0 };
+  const report: ScrubReport = { xobjectsRemoved: 0, patternsRemoved: 0, extGStatesRemoved: 0, keysRemoved: 0 };
   const done = new Set<string>();
   const isForm = (x: PDFObject | undefined): x is PDFStream => x instanceof PDFStream && name(get(ctx, x, 'Subtype')) === 'Form';
 
   // Names a content stream uses. A Form without its own /Resources draws from
   // its caller's, so its names count for the caller.
-  const used = (bytes: Uint8Array, res: PDFDict, acc: Used = { XObject: new Set(), Pattern: new Set() }, depth = 0): Used => {
+  const used = (bytes: Uint8Array, res: PDFDict, acc: Used = { XObject: new Set(), Pattern: new Set(), ExtGState: new Set() }, depth = 0): Used => {
     let ops: ReturnType<typeof tokenize> = [];
     try { ops = tokenize(bytes); } catch { /* unreadable content keeps nothing alive */ }
     for (const o of ops) {
@@ -44,6 +44,14 @@ export function scrubResources(doc: PDFDocument): ScrubReport {
         const xd = get(ctx, res, 'XObject');
         const x = xd instanceof PDFDict ? look(ctx, xd.get(N(first.v))) : undefined;
         if (isForm(x) && !x.dict.get(N('Resources')) && depth < 12) used(streamBytes(ctx, x), res, acc, depth + 1);
+      }
+      if (o.op === 'gs' && first?.t === 'name') {
+        acc.ExtGState.add(first.v);
+        const gd = get(ctx, res, 'ExtGState');
+        const gs = gd instanceof PDFDict ? look(ctx, gd.get(N(first.v))) : undefined;
+        const smask = gs instanceof PDFDict ? look(ctx, gs.get(N('SMask'))) : undefined;
+        const g = smask instanceof PDFDict && !(smask instanceof PDFStream) ? look(ctx, smask.get(N('G'))) : undefined;
+        if (isForm(g) && !g.dict.get(N('Resources')) && depth < 12) used(streamBytes(ctx, g), res, acc, depth + 1);
       }
       if ((o.op === 'scn' || o.op === 'SCN') && o.operands.length) {
         const last = o.operands[o.operands.length - 1];
@@ -60,13 +68,15 @@ export function scrubResources(doc: PDFDocument): ScrubReport {
   const prune = (res: PDFDict, u: Used): PDFDict => {
     const out = ctx.obj({}) as PDFDict;
     for (const [k, v] of res.entries()) out.set(k, v);
-    for (const cat of ['XObject', 'Pattern'] as const) {
+    for (const cat of ['XObject', 'Pattern', 'ExtGState'] as const) {
       const old = get(ctx, res, cat);
       if (!(old instanceof PDFDict)) continue;
       const kept = ctx.obj({}) as PDFDict;
       for (const [k, v] of old.entries()) {
         if (!u[cat].has(k.decodeText())) {
-          if (cat === 'XObject') report.xobjectsRemoved++; else report.patternsRemoved++;
+          if (cat === 'XObject') report.xobjectsRemoved++;
+          else if (cat === 'Pattern') report.patternsRemoved++;
+          else report.extGStatesRemoved++;
           continue;
         }
         kept.set(k, v);
@@ -87,6 +97,10 @@ export function scrubResources(doc: PDFDocument): ScrubReport {
     scrubKeys(d);
     const smask = look(ctx, d.get(N('SMask')));
     if (smask instanceof PDFStream) scrubKeys(smask.dict);
+    else if (smask instanceof PDFDict) {
+      const g = smask.get(N('G'));
+      if (g !== undefined) visit(g);
+    }
     const tiling = num(get(ctx, d, 'PatternType')) === 1;
     if (x instanceof PDFStream && (isForm(x) || tiling)) {
       const res = get(ctx, x, 'Resources');
@@ -115,7 +129,7 @@ export async function sanitizedCopy(src: PDFDocument, pageIndices?: number[]): P
 export function residue(doc: PDFDocument): string[] {
   const ctx = doc.context;
   const found: string[] = [];
-  for (const k of ['Metadata', 'StructTreeRoot', 'Outlines', 'AcroForm', 'OpenAction', 'AA', 'Names']) {
+  for (const k of ['Metadata', 'StructTreeRoot', 'Outlines', 'AcroForm', 'OpenAction', 'AA', 'Names', 'Dests', 'OCProperties']) {
     if (doc.catalog.has(N(k))) found.push(`catalog /${k}`);
   }
   const info = look(ctx, ctx.trailerInfo.Info as PDFObject | undefined);

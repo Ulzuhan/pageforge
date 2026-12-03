@@ -14,11 +14,12 @@
 //  5. check the saved result again (residue) before handing it over.
 import {
   PDFArray, PDFBool, PDFDict, PDFDocument, PDFDropdown, PDFOptionList, PDFRawStream, PDFStream, PDFTextField,
-  type PDFField, type PDFFont, type PDFForm,
+  type PDFContext, type PDFField, type PDFFont, type PDFForm,
 } from '@cantoo/pdf-lib';
+import { unzlibSync, zlibSync } from 'fflate';
 import { flattenAnnotations, type FlattenReport } from './flatten';
 import { readExif, stripJpeg } from './jpeg';
-import { N, filters, get, look, name, walk } from './objects';
+import { N, filters, get, look, name, num, walk } from './objects';
 import { residue, sanitizedCopy, XOBJECT_KEYS } from './sanitize';
 
 export interface CleanReport {
@@ -102,7 +103,7 @@ function survey(doc: PDFDocument, bytes: Uint8Array): CleanReport['found'] {
  * A field that cannot be drawn (a script the standard font lacks) stays as it
  * is, and flattening counts it as blank.
  */
-async function drawFormFields(doc: PDFDocument): Promise<number> {
+export async function drawFormFields(doc: PDFDocument): Promise<number> {
   const ctx = doc.context;
   const acro = get(ctx, doc.catalog, 'AcroForm');
   if (!(acro instanceof PDFDict)) return 0;
@@ -124,27 +125,43 @@ async function drawFormFields(doc: PDFDocument): Promise<number> {
   return made;
 }
 
-function cleanJpegs(doc: PDFDocument, report: CleanReport['jpeg']) {
+export function jpegPayload(ctx: PDFContext, s: PDFRawStream): { bytes: Uint8Array; repack: (b: Uint8Array) => Uint8Array } | undefined {
+  const f = filters(ctx, s);
+  if (f.length === 1 && f[0] === 'DCTDecode') return { bytes: s.contents, repack: (b) => b };
+  if (f.length === 2 && f[0] === 'FlateDecode' && f[1] === 'DCTDecode') {
+    const rawDp = get(ctx, s, 'DecodeParms');
+    const dp = rawDp instanceof PDFArray ? look(ctx, rawDp.get(0)) : rawDp;
+    if (dp instanceof PDFDict && (num(get(ctx, dp, 'Predictor')) ?? 1) > 1) return undefined;
+    try {
+      return { bytes: unzlibSync(s.contents), repack: (b) => zlibSync(b) };
+    } catch {
+      return undefined;
+    }
+  }
+  return undefined;
+}
+
+export function cleanJpegs(doc: PDFDocument, report: CleanReport['jpeg']) {
   const ctx = doc.context;
   for (const [ref, s] of ctx.enumerateIndirectObjects()) {
     if (!(s instanceof PDFRawStream) || name(look(ctx, s.dict.get(N('Subtype')))) !== 'Image') continue;
-    const f = filters(ctx, s);
-    if (f.length !== 1 || f[0] !== 'DCTDecode') continue;
+    const payload = jpegPayload(ctx, s);
+    if (!payload) continue;
     report.images++;
     let stripped;
-    try { stripped = stripJpeg(s.contents); } catch { continue; } // a JPEG we cannot walk is left alone; residue still checks it
+    try { stripped = stripJpeg(payload.bytes); } catch { continue; } // a JPEG we cannot walk is left alone; residue still checks it
     if (!stripped.removed.length) continue;
-    if (readExif(s.contents).gps) report.gps++;
+    if (readExif(payload.bytes).gps) report.gps++;
     for (const r of stripped.removed) {
       if (r.marker === 'APP1' && r.id.startsWith('Exif')) report.exif++;
       else if (r.marker === 'APP1' && r.id.startsWith('http://ns.adobe.com/xap')) report.xmp++;
       else report.other++;
     }
-    report.bytes += s.contents.length - stripped.bytes.length;
+    report.bytes += payload.bytes.length - stripped.bytes.length;
     report.cleaned++;
     const nd = s.dict.clone(ctx);
     nd.delete(N('Length'));
-    ctx.assign(ref, PDFRawStream.of(nd, stripped.bytes));
+    ctx.assign(ref, PDFRawStream.of(nd, payload.repack(stripped.bytes)));
   }
 }
 
@@ -170,7 +187,7 @@ export async function clean(doc: PDFDocument, input: Uint8Array): Promise<{ byte
   cleanJpegs(doc, report.jpeg);
 
   const { doc: out, report: scrub } = await sanitizedCopy(doc);
-  report.unusedResources = scrub.xobjectsRemoved + scrub.patternsRemoved;
+  report.unusedResources = scrub.xobjectsRemoved + scrub.patternsRemoved + scrub.extGStatesRemoved;
   report.privateKeys = scrub.keysRemoved;
   for (const [, o] of out.context.enumerateIndirectObjects()) {
     const d = o instanceof PDFStream ? o.dict : o instanceof PDFDict ? o : undefined;
@@ -182,8 +199,10 @@ export async function clean(doc: PDFDocument, input: Uint8Array): Promise<{ byte
   const check = await PDFDocument.load(bytes, { updateMetadata: false });
   const left = residue(check);
   for (const [, s] of check.context.enumerateIndirectObjects()) {
-    if (!(s instanceof PDFRawStream) || filters(check.context, s).join() !== 'DCTDecode') continue;
-    try { if (stripJpeg(s.contents).removed.length) left.push('JPEG metadata'); } catch { /* not walkable; nothing found either */ }
+    if (!(s instanceof PDFRawStream) || name(look(check.context, s.dict.get(N('Subtype')))) !== 'Image') continue;
+    const payload = jpegPayload(check.context, s);
+    if (!payload) continue;
+    try { if (stripJpeg(payload.bytes).removed.length) left.push('JPEG metadata'); } catch { /* not walkable; nothing found either */ }
   }
   if (left.length) throw new Error(`the cleaned copy still has: ${[...new Set(left)].join(', ')}`);
   report.after = bytes.length;

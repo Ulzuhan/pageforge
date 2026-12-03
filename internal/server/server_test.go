@@ -103,6 +103,43 @@ func TestNoRouteTakesABody(t *testing.T) {
 	if rec := do(h, "GET", "/", chunked); rec.Code != http.StatusMethodNotAllowed {
 		t.Errorf("chunked GET = %d, want 405", rec.Code)
 	}
+	unknownLen := func(r *http.Request) {
+		r.Body = http.NoBody
+		r.ContentLength = -1
+		r.TransferEncoding = nil
+		r.Header.Set("Sec-Fetch-Site", "same-origin")
+	}
+	for _, c := range []struct{ m, p string }{{"GET", "/"}, {"POST", "/auth/logout"}} {
+		if rec := do(h, c.m, c.p, unknownLen); rec.Code != http.StatusMethodNotAllowed {
+			t.Errorf("%s %s with unknown ContentLength = %d, want 405", c.m, c.p, rec.Code)
+		}
+	}
+}
+
+func TestLogoutOriginScheme(t *testing.T) {
+	_, h := newTestServer(t, nil)
+	if rec := do(h, "POST", "/auth/logout", func(r *http.Request) {
+		r.Header.Set("Origin", "http://"+r.Host)
+	}); rec.Code != http.StatusForbidden {
+		t.Errorf("http Origin with SecureCookies=true got %d, want 403", rec.Code)
+	}
+	if rec := do(h, "POST", "/auth/logout", func(r *http.Request) {
+		r.Header.Set("Origin", "https://"+r.Host)
+	}); rec.Code != http.StatusOK {
+		t.Errorf("https Origin with SecureCookies=true got %d, want 200", rec.Code)
+	}
+
+	insecure := New(Tool{Name: "pageforge", Title: "PageForge", Dist: testDist()}, Options{SecureCookies: false}).Handler()
+	if rec := do(insecure, "POST", "/auth/logout", func(r *http.Request) {
+		r.Header.Set("Origin", "http://"+r.Host)
+	}); rec.Code != http.StatusOK {
+		t.Errorf("http Origin with SecureCookies=false got %d, want 200", rec.Code)
+	}
+	if rec := do(insecure, "POST", "/auth/logout", func(r *http.Request) {
+		r.Header.Set("Origin", "ftp://"+r.Host)
+	}); rec.Code != http.StatusForbidden {
+		t.Errorf("ftp Origin with SecureCookies=false got %d, want 403", rec.Code)
+	}
 }
 
 func TestHeadersEverywhere(t *testing.T) {

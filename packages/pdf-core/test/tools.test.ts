@@ -1,7 +1,7 @@
 // PageForge's functions, in Node: merge, organize, split, images to PDF, clean.
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { unzipSync } from 'fflate';
+import { unzipSync, zlibSync } from 'fflate';
 import { PDFArray, PDFDict, PDFDocument, PDFName, PDFRawStream, PDFRef, PDFString, StandardFonts } from '@cantoo/pdf-lib';
 import {
   cleanFile, imagesFile, interpretPage, mergeFiles, organizeFile, parseRanges, residue, splitFile, UnsupportedImage, SourceError,
@@ -279,5 +279,24 @@ describe('clean', () => {
     const { bytes } = await cleanFile({ bytes: withOrphan });
     expect(await everything(bytes)).not.toContain('Orphan');
     expect((await load(bytes)).context.enumerateIndirectObjects().every(([r]) => r instanceof PDFRef)).toBe(true);
+  });
+
+  it('cleans EXIF and GPS from a FlateDecode+DCTDecode chained JPEG image', async () => {
+    const doc = await PDFDocument.create({ updateMetadata: false });
+    const ctx = doc.context;
+    const page = doc.addPage([200, 200]);
+    const jpeg = quadrantJpeg(60, 60, 1);
+    const imgDict = ctx.obj({
+      Type: 'XObject', Subtype: 'Image', Width: 60, Height: 60,
+      ColorSpace: 'DeviceRGB', BitsPerComponent: 8, Filter: ['FlateDecode', 'DCTDecode'],
+    });
+    const imgRef = ctx.register(PDFRawStream.of(imgDict, zlibSync(jpeg)));
+    page.node.Resources()!.set(PDFName.of('XObject'), ctx.obj({ Im1: imgRef }));
+    page.node.set(PDFName.of('Contents'), ctx.register(ctx.flateStream('q 60 0 0 60 10 10 cm /Im1 Do Q')));
+
+    const { bytes, report } = await cleanFile({ bytes: await doc.save({ useObjectStreams: false }) });
+    expect(report.jpeg).toMatchObject({ images: 1, cleaned: 1, exif: 1, gps: 1 });
+    expect(residue(await load(bytes))).toEqual([]);
+    expect(await everything(bytes)).not.toContain(MARKERS.exif);
   });
 });
