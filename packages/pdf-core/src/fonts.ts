@@ -44,6 +44,7 @@ for (const [n, u] of Object.entries({
   ff: 'ﬀ', fi: 'ﬁ', fl: 'ﬂ', ffi: 'ﬃ', ffl: 'ﬄ', dotlessi: 'ı', dotlessj: 'ȷ',
   lessmuch: '≪', greatermuch: '≫', epsilon1: 'ϵ', vector: '⃗', minus: '−', hyphen: '-',
   sfthyphen: '­', dotaccent: '˙', negationslash: '̸', prime: '′', contourintegral: '∮',
+  breve: '˘', ring: '˚', hungarumlaut: '˝', ogonek: '˛', caron: 'ˇ', Lslash: 'Ł', lslash: 'ł',
 })) NAME2UNI.set(n, u);
 
 /** Glyph name → Unicode, with the Adobe Glyph List rules that matter in practice. */
@@ -68,6 +69,31 @@ export function glyphNameToUnicode(n: string | undefined): string | undefined {
 
 const MACROMAN_HI = 'ÄÅÇÉÑÖÜáàâäãåçéèêëíìîïñóòôöõúùûü†°¢£§•¶ß®©™´¨≠ÆØ∞±≤≥¥µ∂∑∏π∫ªºΩæø¿¡¬√ƒ≈∆«»… ÀÃÕŒœ–—“”‘’÷◊ÿŸ⁄€‹›ﬁﬂ‡·‚„‰ÂÊÁËÈÍÎÏÌÓÔÒÚÛÙıˆ˜¯˘˙˚¸˝˛ˇ';
 const macRoman = (c: number) => (c >= 32 && c < 127 ? String.fromCharCode(c) : c >= 128 ? MACROMAN_HI[c - 128] : undefined);
+
+// ISO 32000-1 Annex D.2 StandardEncoding: differs from WinAnsi on 0x27, 0x60 and 0xA0–0xFF.
+const STD = new Map<number, { uni: string; name: string }>();
+for (let c = 0x20; c < 0x7f; c++) {
+  const w = WIN.get(c);
+  if (w) STD.set(c, w);
+}
+STD.set(0x27, { uni: '’', name: 'quoteright' });
+STD.set(0x60, { uni: '‘', name: 'quoteleft' });
+for (const [code, glyph] of [
+  [0xa1, 'exclamdown'], [0xa2, 'cent'], [0xa3, 'sterling'], [0xa4, 'fraction'], [0xa5, 'yen'],
+  [0xa6, 'florin'], [0xa7, 'section'], [0xa8, 'currency'], [0xa9, 'quotesingle'], [0xaa, 'quotedblleft'],
+  [0xab, 'guillemotleft'], [0xac, 'guilsinglleft'], [0xad, 'guilsinglright'], [0xae, 'fi'], [0xaf, 'fl'],
+  [0xb1, 'endash'], [0xb2, 'dagger'], [0xb3, 'daggerdbl'], [0xb4, 'periodcentered'], [0xb6, 'paragraph'],
+  [0xb7, 'bullet'], [0xb8, 'quotesinglbase'], [0xb9, 'quotedblbase'], [0xba, 'quotedblright'], [0xbb, 'guillemotright'],
+  [0xbc, 'ellipsis'], [0xbd, 'perthousand'], [0xbf, 'questiondown'], [0xc1, 'grave'], [0xc2, 'acute'],
+  [0xc3, 'circumflex'], [0xc4, 'tilde'], [0xc5, 'macron'], [0xc6, 'breve'], [0xc7, 'dotaccent'],
+  [0xc8, 'dieresis'], [0xca, 'ring'], [0xcb, 'cedilla'], [0xcd, 'hungarumlaut'], [0xce, 'ogonek'],
+  [0xcf, 'caron'], [0xd0, 'emdash'], [0xe1, 'AE'], [0xe3, 'ordfeminine'], [0xe8, 'Lslash'],
+  [0xe9, 'Oslash'], [0xea, 'OE'], [0xeb, 'ordmasculine'], [0xf1, 'ae'], [0xf5, 'dotlessi'],
+  [0xf8, 'lslash'], [0xf9, 'oslash'], [0xfa, 'oe'], [0xfb, 'germandbls'],
+] as const) {
+  const u = glyphNameToUnicode(glyph);
+  if (u !== undefined) STD.set(code, { uni: u, name: glyph });
+}
 
 /** ToUnicode CMap: bfchar and bfrange (both forms). */
 export function parseToUnicode(text: string): Map<number, string> {
@@ -185,12 +211,12 @@ export function makeFontReader(ctx: PDFContext) {
         }
       }
     }
-    const winLike = !baseEnc || baseEnc === 'WinAnsiEncoding' || baseEnc === 'StandardEncoding';
-    const glyphName = (c: number) => names.get(c) ?? (winLike ? WIN.get(c)?.name : undefined);
+    const table = baseEnc === 'StandardEncoding' ? STD : (!baseEnc || baseEnc === 'WinAnsiEncoding') ? WIN : undefined;
+    const glyphName = (c: number) => names.get(c) ?? table?.get(c)?.name;
     const width = ws ? (c: number) => (c >= fc && c - fc < ws.length ? ws[c - fc] : missing)
       : std ? (c: number) => { const g = glyphName(c); return g ? std.getWidthOfGlyph(g) ?? 0 : 0; } : () => missing;
     const uni = (c: number) => tu?.get(c) ?? (names.has(c) ? glyphNameToUnicode(names.get(c))
-      : baseEnc === 'MacRomanEncoding' ? macRoman(c) : winLike ? WIN.get(c)?.uni : undefined);
+      : baseEnc === 'MacRomanEncoding' ? macRoman(c) : table?.get(c)?.uni);
     const symbolic = !tu && !enc && !std; // a symbolic TrueType without ToUnicode: no way to know the letter
     return {
       kind: sub ?? 'simple', enc: tu ? 'ToUnicode' : (baseEnc ?? (names.size ? 'Differences' : (std ? 'standard' : 'built-in'))),

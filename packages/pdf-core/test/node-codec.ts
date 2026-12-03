@@ -16,6 +16,12 @@ export const nodeCodec: ImageCodec<Src> = {
     g.putImageData(id, 0, 0);
     return c;
   },
+  async toPixels(src, width, height) {
+    const c = createCanvas(width, height);
+    const g = c.getContext('2d');
+    g.drawImage(src, 0, 0, width, height);
+    return g.getImageData(0, 0, width, height).data;
+  },
   async toJpeg(src, width, height, quality) {
     const c = createCanvas(width, height);
     const g = c.getContext('2d');

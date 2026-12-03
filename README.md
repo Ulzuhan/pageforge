@@ -12,8 +12,8 @@ one repository, two container images:
 [![Images](https://github.com/Ulzuhan/pageforge/actions/workflows/docker.yml/badge.svg)](https://github.com/Ulzuhan/pageforge/actions/workflows/docker.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-> **Status: PageForge v0.1 (phase F3).** PageForge has its six functions. InkBar
-> still only opens a PDF and shows what it can read; its redaction comes next.
+> **Status: PageForge v0.1 (phase F3) and InkBar v0.1 (phase F4).** Both
+> tools run entirely in your browser and share `pdf-core`.
 
 ## PageForge
 
@@ -50,6 +50,12 @@ password-protected input gives a result without a password, and the tool says so
 - On the generated corpus (`npm run test:unit` prints the table): photos
   97–99 % smaller, scans 94–98 %, an old-style text-only file 70 % lossless, with
   a mean pixel difference under 7/255.
+
+## InkBar
+
+- **Detection**: finds DNI, NIE, CIF/NIF, IBAN, cards, Spanish Social Security numbers, Spanish and E.164 phone numbers, e-mail addresses and Spanish licence plates using control digits and context clues, plus custom terms (case- and accent-insensitive, across line-break hyphens) and manual boxes drawn on the page.
+- **Content-stream surgery (D4) and raster fallback (D4b)**: flattens visible forms and annotations before detecting, removes glyphs under bars while keeping the rest selectable via `TJ` advance compensation, blacks out pixels inside intersecting DCT/Flate images, removes enclosed paths, strips `/ActualText`/`/Alt`/`/E` (inline and `/Properties`), copies shared XObjects before editing, and falls back to full-page rasterization (with warning counts) when a page uses unsupported fonts, masks, shadings, optional content or crossing curves.
+- **Triple verification**: blocks download unless all three checks pass — extracted text before vs. after (pdf.js), pixel comparison (opaque inside bars, unchanged outside), and structural `residue()` + JPEG metadata + zero glyphs left under surgical bars. Generates a sensitive-data-free JSON receipt with SHA-256 hashes and counts only.
 
 ## The promise, and how it is enforced
 

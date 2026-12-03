@@ -157,7 +157,7 @@ func (s *Server) guard(next http.Handler) http.Handler {
 		}
 		// No route takes a body, logout included. A request that carries one is
 		// trying to send something, and there is nothing here to receive it.
-		if r.ContentLength > 0 || len(r.TransferEncoding) > 0 {
+		if r.ContentLength != 0 || len(r.TransferEncoding) > 0 {
 			h.Set("Allow", "GET, HEAD")
 			s.refuse(w, r, "body")
 			return
@@ -301,7 +301,7 @@ func (s *Server) callback(w http.ResponseWriter, r *http.Request) {
 
 // sameOrigin refuses cross-site requests to the one POST there is. SameSite=Lax
 // already keeps the cookie off cross-site POSTs; this is the second lock.
-func sameOrigin(r *http.Request) bool {
+func (s *Server) sameOrigin(r *http.Request) bool {
 	if site := r.Header.Get("Sec-Fetch-Site"); site != "" {
 		return site == "same-origin"
 	}
@@ -310,12 +310,18 @@ func sameOrigin(r *http.Request) bool {
 		return false
 	}
 	u, err := url.Parse(origin)
-	return err == nil && u.Host == r.Host
+	if err != nil || u.Host != r.Host {
+		return false
+	}
+	if s.opt.SecureCookies {
+		return u.Scheme == "https"
+	}
+	return u.Scheme == "http" || u.Scheme == "https"
 }
 
 func (s *Server) logout(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
-	if !sameOrigin(r) {
+	if !s.sameOrigin(r) {
 		http.Error(w, "cross-origin request refused", http.StatusForbidden)
 		return
 	}

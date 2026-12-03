@@ -8,6 +8,13 @@ import type { ImageCodec } from './compress';
 export const browserCodec: ImageCodec<ImageBitmap> = {
   fromJpeg: (bytes) => createImageBitmap(new Blob([bytes as BlobPart], { type: 'image/jpeg' }), { colorSpaceConversion: 'none', premultiplyAlpha: 'none' }),
   fromPixels: (rgba, width, height) => createImageBitmap(new ImageData(rgba as ImageDataArray, width, height), { colorSpaceConversion: 'none', premultiplyAlpha: 'none' }),
+  async toPixels(src, width, height) {
+    const canvas = new OffscreenCanvas(width, height);
+    const g = canvas.getContext('2d', { willReadFrequently: true });
+    if (!g) throw new Error('no 2D context');
+    g.drawImage(src, 0, 0, width, height);
+    return g.getImageData(0, 0, width, height).data;
+  },
   async toJpeg(src, width, height, quality) {
     const canvas = new OffscreenCanvas(width, height);
     const g = canvas.getContext('2d', { alpha: false });

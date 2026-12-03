@@ -78,7 +78,7 @@ async function violations(page, state) {
 for (const app of Object.values(apps)) {
   console.log(`\n${app.name}  ${app.origin}`);
 
-  if (app.name === 'inkbar') await check('a member signs in, opens PDFs, and nothing leaves the origin', async () => {
+  if (app.name === 'inkbar') await check('a member signs in, redacts PDFs with triple verification, and nothing leaves the origin', async () => {
     const { ctx, page, state } = await session();
     idp.setUser('ana');
     await page.goto(`${app.origin}/`);
@@ -89,25 +89,59 @@ for (const app of Object.values(apps)) {
     await page.getByTestId('who').filter({ hasText: 'ana@example.com' }).waitFor();
 
     state.phase = 'app';
-    // a plain letter: one page, every glyph read by pdf-core, a thumbnail from pdf.js
     await page.getByTestId('file').setInputFiles(fixture('libreoffice-letter.pdf'));
-    await page.getByTestId('result').waitFor();
-    assert.equal(await page.getByTestId('pages').textContent(), '1');
-    assert.ok(parseInt(await page.getByTestId('glyphs').textContent(), 10) > 100);
-    await page.locator('[data-testid=thumbs] img').first().waitFor();
-    assert.ok(await page.locator('[data-testid=thumbs] img').first().evaluate((img) => img.complete && img.naturalWidth > 0), 'thumbnail drawn');
+    await page.getByTestId('findings').waitFor();
+    await page.locator('[data-testid=findings] input[type=checkbox]').first().waitFor();
 
-    // two pages sharing a Form XObject
-    await page.getByTestId('file').setInputFiles(fixture('shared-xobject.pdf'));
-    await page.getByTestId('pages').filter({ hasText: '2' }).waitFor();
-    await page.locator('[data-testid=thumbs] img').nth(1).waitFor();
+    // Add a custom free term
+    await page.getByTestId('term-input').fill('Ana Ejemplo');
+    await page.getByTestId('term-add').click();
+    await page.getByTestId('findings').filter({ hasText: 'Custom terms' }).waitFor();
 
-    // a password to open: asked for, then opened
+    // Draw a manual redaction box on the page overlay
+    const overlay = page.getByTestId('page-overlay');
+    const box = await overlay.boundingBox();
+    assert.ok(box && box.width > 100 && box.height > 100, 'overlay rendered');
+    await page.mouse.move(box.x + 20, box.y + 20);
+    await page.mouse.down();
+    await page.mouse.move(box.x + 90, box.y + 45);
+    await page.mouse.up();
+    await page.getByTestId('findings').filter({ hasText: 'Manual boxes' }).waitFor();
+
+    // Run redaction + triple verification
+    await page.getByTestId('redact-run').click();
+    await page.getByTestId('inkbar-result').waitFor({ timeout: 60_000 });
+    assert.match(await page.getByTestId('verify-text').textContent(), /PASS/);
+    assert.match(await page.getByTestId('verify-pixels').textContent(), /PASS/);
+    assert.match(await page.getByTestId('verify-structure').textContent(), /PASS/);
+
+    await page.getByTestId('download').waitFor();
+    const [pdfDl] = await Promise.all([page.waitForEvent('download'), page.getByTestId('download').click()]);
+    const redactedBytes = new Uint8Array(readFileSync(await pdfDl.path()));
+    const raw = await everything(redactedBytes);
+    for (const leaked of ['12345678Z', 'ES9121000418450200051332', 'ana.ejemplo@example.com', 'Ana Ejemplo']) {
+      assert.ok(!raw.includes(leaked), `${leaked} must not remain in redacted PDF`);
+    }
+
+    const [repDl] = await Promise.all([page.waitForEvent('download'), page.getByTestId('download-report').click()]);
+    const repText = readFileSync(await repDl.path(), 'utf8');
+    const reportJson = JSON.parse(repText);
+    assert.equal(reportJson.tool, 'InkBar');
+    assert.match(reportJson.inputSha256, /^[0-9a-f]{64}$/);
+    assert.match(reportJson.outputSha256, /^[0-9a-f]{64}$/);
+    assert.ok(reportJson.counts.total > 0);
+    assert.equal(reportJson.verification.text.ok, true);
+    assert.equal(reportJson.verification.pixels.ok, true);
+    assert.equal(reportJson.verification.structure.ok, true);
+    for (const sensitive of ['12345678Z', 'ES9121000418450200051332', 'ana.ejemplo@example.com', 'Ana Ejemplo', 'libreoffice-letter']) {
+      assert.ok(!repText.includes(sensitive), `report must never carry ${sensitive}`);
+    }
+
+    // a password to open: asked for, then unlocked and analyzed
     await page.getByTestId('file').setInputFiles(fixture('aes128-user-password.pdf'));
     await page.getByTestId('password').fill('abrir');
     await page.getByTestId('password').press('Enter');
-    await page.getByTestId('encryption').filter({ hasText: 'password to open' }).waitFor();
-    await page.locator('[data-testid=thumbs] img').first().waitFor();
+    await page.getByTestId('findings').filter({ hasText: '12345678Z' }).waitFor();
 
     assert.deepEqual(await violations(page, state), [], 'CSP / Trusted Types');
     assert.ok(!state.console.some((l) => /fake worker/i.test(l)), 'pdf.js must not fall back to a fake worker');

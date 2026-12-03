@@ -37,6 +37,8 @@ export interface ImageCodec<S = unknown> {
   fromJpeg(bytes: Uint8Array): Promise<S>;
   /** RGBA, 8 bits per channel, opaque. */
   fromPixels(rgba: Uint8ClampedArray, width: number, height: number): Promise<S>;
+  /** Reads RGBA 8-bit pixels without colour management. */
+  toPixels(src: S, width: number, height: number): Promise<Uint8ClampedArray>;
   /** Scales with high-quality smoothing and encodes; quality in 0..1. */
   toJpeg(src: S, width: number, height: number, quality: number): Promise<Uint8Array>;
   release?(src: S): void;
@@ -111,7 +113,7 @@ function classify(doc: PDFDocument, ref: PDFRef, s: PDFRawStream, masks: Set<str
   return { kind, filter: 'flate', predictor, keepColorSpace };
 }
 
-function unpredictPng(data: Uint8Array, w: number, h: number, colors: number): Uint8Array {
+export function unpredictPng(data: Uint8Array, w: number, h: number, colors: number): Uint8Array {
   const rl = w * colors, out = new Uint8Array(rl * h);
   if (data.length < (rl + 1) * h) throw new Error('short image data');
   for (let r = 0; r < h; r++) {
