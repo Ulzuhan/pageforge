@@ -35,7 +35,8 @@ export interface PageRecord {
   shadings: { stream: string; op: number }[];
   paths: { stream: string; op0: number; op1: number; bbox: Box; curve: boolean; clip: boolean; paint: boolean }[];
   formUses: { parent: string; op: number; name: string; ref: PDFObject | undefined; key: string }[];
-  marked: { stream: string; op: number; operator: string; props: Token | undefined }[];
+  gsUses: { stream: string; op: number; name: string }[];
+  marked: { stream: string; op: number; operator: string; tag: string | undefined; props: Token | undefined }[];
   unknown: { stream: string; op: number; what: string }[];
 }
 
@@ -50,7 +51,7 @@ const MAX_FORM_DEPTH = 12; // cycles (a form that draws itself) stop here
 export function interpretPage(doc: PDFDocument, page: PDFDict): PageRecord {
   const ctx = doc.context;
   const readFont = makeFontReader(ctx);
-  const rec: PageRecord = { streams: new Map(), glyphs: [], images: [], inlineImages: [], shadings: [], paths: [], formUses: [], marked: [], unknown: [] };
+  const rec: PageRecord = { streams: new Map(), glyphs: [], images: [], inlineImages: [], shadings: [], paths: [], formUses: [], gsUses: [], marked: [], unknown: [] };
   let formCounter = 0;
 
   function run(key: string, bytes: Uint8Array, resources: PDFDict, ctm0: Matrix, depth: number) {
@@ -149,7 +150,10 @@ export function interpretPage(doc: PDFDocument, page: PDFDict): PageRecord {
         }
         case 'BI': rec.inlineImages.push({ stream: key, op: k, bbox: unitBox(gs.ctm) }); break;
         case 'sh': rec.shadings.push({ stream: key, op: k }); break;
-        case 'BDC': case 'BMC': case 'DP': case 'MP': rec.marked.push({ stream: key, op: k, operator: op, props: o[1] }); break;
+        case 'gs': if (o[0]?.t === 'name') rec.gsUses.push({ stream: key, op: k, name: o[0].v }); break;
+        case 'BDC': case 'BMC': case 'DP': case 'MP':
+          rec.marked.push({ stream: key, op: k, operator: op, tag: o[0]?.t === 'name' ? o[0].v : undefined, props: o[1] });
+          break;
         case 'm': case 'l': startPath(k); point(num(o[0]), num(o[1])); break;
         case 'c': startPath(k); cur.path!.curve = true; point(num(o[0]), num(o[1])); point(num(o[2]), num(o[3])); point(num(o[4]), num(o[5])); break;
         case 'v': case 'y': startPath(k); cur.path!.curve = true; point(num(o[0]), num(o[1])); point(num(o[2]), num(o[3])); break;

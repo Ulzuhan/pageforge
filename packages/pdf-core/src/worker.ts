@@ -5,15 +5,26 @@
 import { browserCodec } from './codec-browser';
 import type { CleanReport } from './clean';
 import type { CompressReport, Level } from './compress';
+import { findTermsOnPage, type DetectedHit } from './detect';
 import type { ImagesReport, Paper } from './images';
 import { UnsupportedImage } from './images';
-import { interpretPage } from './interpret';
+import { interpretPage, type PageRecord } from './interpret';
+import type { Box } from './objects';
 import { openPdf, PasswordRequired, type Encryption } from './open';
 import { cleanFile, compressFile, imagesFile, mergeFiles, organizeFile, splitFile, SourceError, type SplitMode, type SplitReport, type StructureReport } from './ops';
+import { analyzePdf, applyRedaction, planRedaction, type AnalysisResult, type RedactPlanSummary, type RedactionTarget } from './redact';
 import { PageRangeError } from './structure';
+import { verifyStructure, type StructureVerification } from './verify';
 
 export interface Src { bytes: ArrayBuffer; password?: string }
 export type PageSummary = { glyphs: number; unreadable: number; images: number; forms: number; fonts: string[] };
+
+export type InkBarAnalysis = AnalysisResult & { docId: number };
+export type InkBarApplyOutput = {
+  bytes: ArrayBuffer;
+  encryption: Encryption;
+  rasterizedPages: { page: number; reasons: string[]; renderWarnings: number }[];
+};
 
 export type CoreRequest =
   | { id: number; type: 'inspect'; file: Src; detail?: boolean }
@@ -22,7 +33,12 @@ export type CoreRequest =
   | { id: number; type: 'split'; file: Src; mode: SplitMode; ranges: string; base: string }
   | { id: number; type: 'images'; images: ArrayBuffer[]; paper: Paper }
   | { id: number; type: 'compress'; file: Src; level: Level }
-  | { id: number; type: 'clean'; file: Src };
+  | { id: number; type: 'clean'; file: Src }
+  | { id: number; type: 'inkbar-analyze'; file: Src }
+  | { id: number; type: 'inkbar-terms'; docId: number; file?: Src; terms: string[] }
+  | { id: number; type: 'inkbar-plan'; file: Src; targets: RedactionTarget[] }
+  | { id: number; type: 'inkbar-apply'; file: Src; targets: RedactionTarget[]; rasters: { page: number; png: ArrayBuffer; warnings: number }[] }
+  | { id: number; type: 'inkbar-verify-structure'; bytes: ArrayBuffer; surgicalBars: Record<number, Box[]> };
 
 export interface Inspection { pages: number; encryption: Encryption; producer: string; summary: PageSummary[]; ms: number }
 export type Reports = {
@@ -36,6 +52,11 @@ export type CoreResponse =
   | { id: number; kind: 'progress'; stage: string; done: number; total: number }
   | { id: number; kind: 'inspect'; ok: true; result: Inspection }
   | { id: number; kind: 'output'; ok: true; result: Output }
+  | { id: number; kind: 'inkbar-analyze'; ok: true; result: InkBarAnalysis }
+  | { id: number; kind: 'inkbar-terms'; ok: true; result: DetectedHit[] }
+  | { id: number; kind: 'inkbar-plan'; ok: true; result: RedactPlanSummary }
+  | { id: number; kind: 'inkbar-apply'; ok: true; result: InkBarApplyOutput }
+  | { id: number; kind: 'inkbar-verify-structure'; ok: true; result: StructureVerification }
   | { id: number; kind: 'error'; ok: false; error: ErrorCode; file?: number; message: string };
 
 declare const self: DedicatedWorkerGlobalScope;
@@ -44,6 +65,9 @@ const u8 = (b: ArrayBuffer) => new Uint8Array(b);
 const src = (s: Src) => ({ bytes: u8(s.bytes), password: s.password });
 const owned = (b: Uint8Array): ArrayBuffer => (b.byteOffset === 0 && b.byteLength === b.buffer.byteLength && b.buffer instanceof ArrayBuffer
   ? b.buffer : b.slice().buffer as ArrayBuffer);
+
+let nextDocId = 1;
+let cachedAnalysis: { docId: number; records: PageRecord[] } | null = null;
 
 async function inspect(file: Src, detail: boolean): Promise<Inspection> {
   const t0 = performance.now();
@@ -100,10 +124,45 @@ self.onmessage = async (ev: MessageEvent<CoreRequest>) => {
       self.postMessage({ id: req.id, kind: 'inspect', ok: true, result: await inspect(req.file, req.detail ?? false) } satisfies CoreResponse);
       return;
     }
+    if (req.type === 'inkbar-analyze') {
+      const { records, result } = await analyzePdf(u8(req.file.bytes), req.file.password);
+      const docId = nextDocId++;
+      cachedAnalysis = { docId, records };
+      self.postMessage({ id: req.id, kind: 'inkbar-analyze', ok: true, result: { ...result, docId } } satisfies CoreResponse);
+      return;
+    }
+    if (req.type === 'inkbar-terms') {
+      let records = cachedAnalysis?.docId === req.docId ? cachedAnalysis.records : undefined;
+      if (!records && req.file) {
+        const analyzed = await analyzePdf(u8(req.file.bytes), req.file.password);
+        records = analyzed.records;
+        cachedAnalysis = { docId: req.docId, records };
+      }
+      const hits = (records ?? []).flatMap((rec, i) => findTermsOnPage(rec, i, req.terms));
+      self.postMessage({ id: req.id, kind: 'inkbar-terms', ok: true, result: hits } satisfies CoreResponse);
+      return;
+    }
+    if (req.type === 'inkbar-plan') {
+      const result = await planRedaction(u8(req.file.bytes), req.file.password, req.targets);
+      self.postMessage({ id: req.id, kind: 'inkbar-plan', ok: true, result } satisfies CoreResponse);
+      return;
+    }
+    if (req.type === 'inkbar-apply') {
+      const rasters = new Map(req.rasters.map((r) => [r.page, { png: u8(r.png), warnings: r.warnings }]));
+      const r = await applyRedaction(u8(req.file.bytes), req.file.password, req.targets, browserCodec, rasters);
+      const result: InkBarApplyOutput = { bytes: owned(r.bytes), encryption: r.encryption, rasterizedPages: r.rasterizedPages };
+      self.postMessage({ id: req.id, kind: 'inkbar-apply', ok: true, result } satisfies CoreResponse, [result.bytes]);
+      return;
+    }
+    if (req.type === 'inkbar-verify-structure') {
+      const result = await verifyStructure(u8(req.bytes), req.surgicalBars);
+      self.postMessage({ id: req.id, kind: 'inkbar-verify-structure', ok: true, result } satisfies CoreResponse);
+      return;
+    }
     const result = await run(req);
     self.postMessage({ id: req.id, kind: 'output', ok: true, result } satisfies CoreResponse, [result.bytes]);
   } catch (e) {
-    const wrapped = req.type === 'inspect' ? new SourceError(0, e) : e;
+    const wrapped = req.type === 'inspect' || req.type === 'inkbar-analyze' ? new SourceError(0, e) : e;
     self.postMessage(failure(req.id, wrapped));
   }
 };

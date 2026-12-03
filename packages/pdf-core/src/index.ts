@@ -13,4 +13,16 @@ export { compress, streamDigest, LEVELS, type ImageCodec, type Level, type Compr
 export { clean, type CleanReport } from './clean';
 export { imagesToPdf, orientationMatrix, UnsupportedImage, type Paper, type ImagesReport } from './images';
 export { mergeFiles, organizeFile, splitFile, imagesFile, compressFile, cleanFile, SourceError, type Source, type SplitMode } from './ops';
+export {
+  detectPage, findTermsOnPage, glyphsToRects, normText, pageText, valid,
+  type Category, type DetectedHit, type Pass,
+} from './detect';
+export {
+  analyzePdf, applyPage, applyRedaction, imageSupport, planPage, planRedaction, prepareDocument, redactPdf, replaceWithRaster,
+  type AnalysisResult, type ImageSupport, type PageMeta, type PagePlan, type RedactPlanSummary, type RedactResult, type RedactionTarget,
+} from './redact';
+export {
+  buildRedactionReport, comparePagePixels, sha256Hex, verifyExtractedText, verifyStructure,
+  type BuildReportInput, type PixelBuffer, type PixelPageResult, type RedactionReport, type StructureVerification, type TextVerification,
+} from './verify';
 export * as objects from './objects';

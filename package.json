@@ -18,6 +18,7 @@
     "typecheck": "tsc --noEmit",
     "test": "npm run test:unit && npm run build && npm run test:go && npm run test:http",
     "test:unit": "vitest run",
+    "test:independent": "VERIFY_PYTHON=${VERIFY_PYTHON:-python3} vitest run packages/pdf-core/test/independent.test.ts",
     "test:go": "go test -race ./cmd/... ./internal/...",
     "test:http": "node scripts/test-http.mjs",
     "test:browser": "node scripts/test-browser.mjs",

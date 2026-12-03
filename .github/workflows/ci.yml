@@ -29,6 +29,11 @@ jobs:
       - run: npm run lint
       - run: npm run typecheck
       - run: npm run test:unit
+      - name: Independent verifier (pdfminer, pikepdf/qpdf, PDFium)
+        run: |
+          python3 -m venv /tmp/inkbar-verify-venv
+          /tmp/inkbar-verify-venv/bin/pip install --quiet pikepdf pdfminer.six pypdfium2 pillow
+          VERIFY_PYTHON=/tmp/inkbar-verify-venv/bin/python npm run test:independent
       # The interface is built before it is embedded; no generated asset is committed.
       - run: npm run build
       - run: go vet ./cmd/... ./internal/...
